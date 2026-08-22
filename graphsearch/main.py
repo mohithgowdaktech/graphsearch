@@ -20,10 +20,11 @@ from .config import Settings, get_settings
 from .rag import RagService
 from .schema import schema
 
-#builds and returns a FastAPI app with the given settings and rag service
+
 def create_app(settings: Settings | None = None, rag_service: RagService | None = None) -> FastAPI:
-    settings = settings or get_settings() #loads settings from the environment variables and .env file
-    service = rag_service or RagService(settings) #creates a rag service with the given settings
+    """Build and return a FastAPI app with the given settings and RAG service."""
+    settings = settings or get_settings()
+    service = rag_service or RagService(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
