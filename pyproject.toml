@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphsearch-rag"
-version = "0.4.2"
+version = "0.5.0"
 description = "GraphSearch: a GraphQL API server for Retrieval-Augmented Generation (RAG) over your documents"
 readme = "README.md"
 license = { text = "MIT" }
@@ -32,10 +32,14 @@ dependencies = [
 local = ["sentence-transformers>=2.7"]
 openai = ["openai>=1.30"]
 anthropic = ["anthropic>=0.30"]
+nltk = ["nltk>=3.8"]
+spacy = ["spacy>=3.7"]
+lda = ["scikit-learn>=1.3"]
 dev = [
     "pytest>=8.0",
     "httpx>=0.27",
     "ruff>=0.4",
+    "scikit-learn>=1.3",
 ]
 
 [project.urls]

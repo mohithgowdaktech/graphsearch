@@ -1,5 +1,5 @@
-query Answer($question: String!, $topK: Int) {
-  answer(question: $question, topK: $topK) {
+query Answer($question: String!, $topK: Int, $expand: Int) {
+  answer(question: $question, topK: $topK, expand: $expand) {
     text
     sources {
       id
@@ -11,8 +11,8 @@ query Answer($question: String!, $topK: Int) {
   }
 }
 
-query Search($query: String!, $topK: Int) {
-  search(query: $query, topK: $topK) {
+query Search($query: String!, $topK: Int, $expand: Int) {
+  search(query: $query, topK: $topK, expand: $expand) {
     id
     documentId
     documentTitle
@@ -42,8 +42,8 @@ query Document($id: ID!) {
   }
 }
 
-mutation UploadDocument($content: String!, $title: String, $source: String) {
-  uploadDocument(content: $content, title: $title, source: $source) {
+mutation UploadDocument($content: String!, $title: String, $source: String, $chunking: ChunkingStrategy) {
+  uploadDocument(content: $content, title: $title, source: $source, chunking: $chunking) {
     id
     title
     source

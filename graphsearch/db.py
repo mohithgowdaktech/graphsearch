@@ -137,3 +137,16 @@ class Database:
         records = [ChunkRecord(r[0], r[1], r[2], r[3], r[4]) for r in rows]
         matrix = np.vstack([np.frombuffer(r[5], dtype=np.float32) for r in rows])
         return records, matrix
+
+    def get_chunk_neighbors(self, document_id: str, idx: int, window: int) -> list[ChunkRecord]:
+        """Chunks in ``[idx - window, idx + window]`` for one document, ordered by idx."""
+        if window <= 0:
+            return []
+        rows = self._conn.execute(
+            "SELECT c.id, c.document_id, c.idx, c.text, d.title"
+            " FROM chunks c JOIN documents d ON d.id = c.document_id"
+            " WHERE c.document_id = ? AND c.idx BETWEEN ? AND ?"
+            " ORDER BY c.idx",
+            (document_id, idx - window, idx + window),
+        ).fetchall()
+        return [ChunkRecord(*row) for row in rows]

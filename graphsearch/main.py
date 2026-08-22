@@ -22,6 +22,7 @@ from .schema import schema
 
 
 def create_app(settings: Settings | None = None, rag_service: RagService | None = None) -> FastAPI:
+    """Build and return a FastAPI app with the given settings and RAG service."""
     settings = settings or get_settings()
     service = rag_service or RagService(settings)
 

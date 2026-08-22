@@ -55,8 +55,16 @@ graphsearch                            # → http://localhost:8000
 That's it — no API keys, no services, no config. Prefer containers?
 
 ```bash
-docker run -p 8000:8000 ghcr.io/mohithgowdak/graphsearch:latest
+docker run -p 8000:8000 -v graphsearch-data:/data ghcr.io/mohithgowdak/graphsearch:latest
 ```
+
+The image runs as a non-root user, ships a `HEALTHCHECK` against `/health`, and
+persists its SQLite database in the `/data` volume. It bundles the `openai`,
+`anthropic`, and `nltk` extras, so every chunking strategy except
+`sentence_spacy` works offline out of the box. Invalid configuration (for
+example a `CHUNK_OVERLAP` larger than `CHUNK_SIZE`, or an unknown chunking
+strategy) fails at startup with an explicit message rather than on the first
+upload.
 
 > **`graphsearch` not recognized?** With `pip install --user` (Windows default
 > when site-packages isn't writable), pip's Scripts folder may not be on PATH.
@@ -116,14 +124,14 @@ graphsearch
 
 ```graphql
 # Queries
-answer(question: String!, topK: Int): Answer!      # RAG: retrieve + generate, with cited sources
-search(query: String!, topK: Int): [Chunk!]!       # raw semantic search
+answer(question: String!, topK: Int, expand: Int): Answer!   # RAG + optional neighbor expansion
+search(query: String!, topK: Int, expand: Int): [Chunk!]!
 documents(limit: Int = 20, offset: Int = 0): [Document!]!
 document(id: ID!): Document
 
 # Mutations
-uploadDocument(content: String!, title: String, source: String): Document!
-uploadFile(file: Upload!, title: String, source: String): Document!    # PDF/Markdown/text
+uploadDocument(content: String!, title: String, source: String, chunking: ChunkingStrategy): Document!
+uploadFile(file: Upload!, title: String, source: String, chunking: ChunkingStrategy): Document!
 deleteDocument(id: ID!): Boolean!
 ```
 
@@ -168,7 +176,7 @@ if it drifts from the server.
 flowchart LR
     C([Client]) -->|"GraphQL"| S["FastAPI + Strawberry"]
     S --> R["RagService"]
-    R --> CH["Chunker<br/>paragraph-aware"]
+    R --> CH["Chunker<br/>paragraph · fixed · recursive · …"]
     R --> E["Embedder<br/>hash · local · OpenAI"]
     R --> V["VectorStore<br/>in-memory cosine"]
     R --> L["LLM<br/>extractive · OpenAI · Claude"]
@@ -177,9 +185,24 @@ flowchart LR
     style R fill:#1c1c28,color:#fff
 ```
 
-Every pipeline stage is an abstract interface (`Embedder`, `VectorStore`, `LLM`) —
+Every pipeline stage is an abstract interface (`Chunker`, `Embedder`, `VectorStore`, `LLM`) —
 new backends are drop-in additions, and several are up for grabs as
 [good first issues](https://github.com/mohithgowdak/graphsearch/issues).
+
+### Chunking strategies
+
+Set `GRAPHSEARCH_CHUNKING` (or pass `chunking` on `uploadDocument` / `uploadFile`) to pick how documents are split. Default `paragraph` is the original packer. Also available: `fixed`, `sentence`, `recursive`, `markdown`, `html`, `latex`, `semantic` (uses the configured embedder), `sentence_nltk` / `sentence_spacy` / `topic_lda` (optional extras), and `contextual` (requires `GRAPHSEARCH_LLM=openai` or `anthropic`). Query-time neighbor expansion is `expand` on `search` / `answer` (or `GRAPHSEARCH_CHUNK_EXPAND`).
+
+`topic_lda` needs `pip install graphsearch-rag[lda]` (scikit-learn). It treats each
+sentence as a mini-document, fits Latent Dirichlet Allocation over the document,
+and starts a new chunk wherever the dominant topic changes. Because the model is
+fit per document rather than across a corpus, it needs a reasonably long text to
+say anything useful — under six sentences it falls back to plain sentence
+packing, and single-sentence topic flips are smoothed away so one noisy label
+can't fragment a passage. Tune it with `GRAPHSEARCH_LDA_TOPICS` (default 5,
+capped at half the sentence count) and `GRAPHSEARCH_LDA_MAX_ITER` (default 10).
+The seed is fixed, so re-ingesting a document yields identical chunks. Expect it
+to be the slowest strategy on large documents, since every ingest fits a model.
 
 ## 🛠 Development
 
@@ -187,7 +210,7 @@ new backends are drop-in additions, and several are up for grabs as
 git clone https://github.com/mohithgowdak/graphsearch && cd graphsearch
 pip install -e ".[dev]"
 ruff check .          # lint
-pytest -v             # 33 tests, all fully offline
+pytest -v             # offline suite (hash embedder + extractive LLM)
 ```
 
 ## 🗺 Roadmap / good first issues

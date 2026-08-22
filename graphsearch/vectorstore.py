@@ -26,6 +26,7 @@ class SearchHit:
     document_title: str | None
     text: str
     score: float
+    idx: int = 0
 
 
 class VectorStore(ABC):
@@ -79,6 +80,7 @@ class SqliteVectorStore(VectorStore):
                 document_title=chunks[i].document_title,
                 text=chunks[i].text,
                 score=float(scores[i]),
+                idx=chunks[i].idx,
             )
             for i in top_indices
         ]

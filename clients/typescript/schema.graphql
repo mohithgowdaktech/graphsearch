@@ -15,6 +15,21 @@ type Chunk {
   score: Float!
 }
 
+enum ChunkingStrategy {
+  PARAGRAPH
+  FIXED
+  SENTENCE
+  RECURSIVE
+  MARKDOWN
+  HTML
+  LATEX
+  SEMANTIC
+  SENTENCE_NLTK
+  SENTENCE_SPACY
+  TOPIC_LDA
+  CONTEXTUAL
+}
+
 type Document {
   id: ID!
   title: String
@@ -26,12 +41,12 @@ type Document {
 
 type Mutation {
   """Ingest a document: it is chunked, embedded, and indexed."""
-  uploadDocument(content: String!, title: String = null, source: String = null): Document!
+  uploadDocument(content: String!, title: String = null, source: String = null, chunking: ChunkingStrategy = null): Document!
 
   """
   Upload a file (PDF, Markdown, or plain text): its text is extracted, chunked, embedded, and indexed. Sent as a GraphQL multipart request.
   """
-  uploadFile(file: Upload!, title: String = null, source: String = null): Document!
+  uploadFile(file: Upload!, title: String = null, source: String = null, chunking: ChunkingStrategy = null): Document!
 
   """Delete a document and its indexed chunks."""
   deleteDocument(id: ID!): Boolean!
@@ -39,10 +54,10 @@ type Mutation {
 
 type Query {
   """Ask a question and get an answer grounded in your documents."""
-  answer(question: String!, topK: Int = null): Answer!
+  answer(question: String!, topK: Int = null, expand: Int = null): Answer!
 
   """Semantic search: return the most relevant chunks for a query."""
-  search(query: String!, topK: Int = null): [Chunk!]!
+  search(query: String!, topK: Int = null, expand: Int = null): [Chunk!]!
 
   """List ingested documents, newest first."""
   documents(limit: Int! = 20, offset: Int! = 0): [Document!]!

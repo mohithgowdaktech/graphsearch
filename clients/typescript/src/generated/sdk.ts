@@ -35,6 +35,21 @@ export type Chunk = {
   text: Scalars['String']['output'];
 };
 
+export enum ChunkingStrategy {
+  Contextual = 'CONTEXTUAL',
+  Fixed = 'FIXED',
+  Html = 'HTML',
+  Latex = 'LATEX',
+  Markdown = 'MARKDOWN',
+  Paragraph = 'PARAGRAPH',
+  Recursive = 'RECURSIVE',
+  Semantic = 'SEMANTIC',
+  Sentence = 'SENTENCE',
+  SentenceNltk = 'SENTENCE_NLTK',
+  SentenceSpacy = 'SENTENCE_SPACY',
+  TopicLda = 'TOPIC_LDA'
+}
+
 export type Document = {
   __typename?: 'Document';
   chunkCount: Scalars['Int']['output'];
@@ -62,6 +77,7 @@ export type MutationDeleteDocumentArgs = {
 
 
 export type MutationUploadDocumentArgs = {
+  chunking?: InputMaybe<ChunkingStrategy>;
   content: Scalars['String']['input'];
   source?: InputMaybe<Scalars['String']['input']>;
   title?: InputMaybe<Scalars['String']['input']>;
@@ -69,6 +85,7 @@ export type MutationUploadDocumentArgs = {
 
 
 export type MutationUploadFileArgs = {
+  chunking?: InputMaybe<ChunkingStrategy>;
   file: Scalars['Upload']['input'];
   source?: InputMaybe<Scalars['String']['input']>;
   title?: InputMaybe<Scalars['String']['input']>;
@@ -88,6 +105,7 @@ export type Query = {
 
 
 export type QueryAnswerArgs = {
+  expand?: InputMaybe<Scalars['Int']['input']>;
   question: Scalars['String']['input'];
   topK?: InputMaybe<Scalars['Int']['input']>;
 };
@@ -105,6 +123,7 @@ export type QueryDocumentsArgs = {
 
 
 export type QuerySearchArgs = {
+  expand?: InputMaybe<Scalars['Int']['input']>;
   query: Scalars['String']['input'];
   topK?: InputMaybe<Scalars['Int']['input']>;
 };
@@ -112,6 +131,7 @@ export type QuerySearchArgs = {
 export type AnswerQueryVariables = Exact<{
   question: Scalars['String']['input'];
   topK?: InputMaybe<Scalars['Int']['input']>;
+  expand?: InputMaybe<Scalars['Int']['input']>;
 }>;
 
 
@@ -120,6 +140,7 @@ export type AnswerQuery = { __typename?: 'Query', answer: { __typename?: 'Answer
 export type SearchQueryVariables = Exact<{
   query: Scalars['String']['input'];
   topK?: InputMaybe<Scalars['Int']['input']>;
+  expand?: InputMaybe<Scalars['Int']['input']>;
 }>;
 
 
@@ -144,6 +165,7 @@ export type UploadDocumentMutationVariables = Exact<{
   content: Scalars['String']['input'];
   title?: InputMaybe<Scalars['String']['input']>;
   source?: InputMaybe<Scalars['String']['input']>;
+  chunking?: InputMaybe<ChunkingStrategy>;
 }>;
 
 
@@ -158,8 +180,8 @@ export type DeleteDocumentMutation = { __typename?: 'Mutation', deleteDocument: 
 
 
 export const AnswerDocument = gql`
-    query Answer($question: String!, $topK: Int) {
-  answer(question: $question, topK: $topK) {
+    query Answer($question: String!, $topK: Int, $expand: Int) {
+  answer(question: $question, topK: $topK, expand: $expand) {
     text
     sources {
       id
@@ -172,8 +194,8 @@ export const AnswerDocument = gql`
 }
     `;
 export const SearchDocument = gql`
-    query Search($query: String!, $topK: Int) {
-  search(query: $query, topK: $topK) {
+    query Search($query: String!, $topK: Int, $expand: Int) {
+  search(query: $query, topK: $topK, expand: $expand) {
     id
     documentId
     documentTitle
@@ -206,8 +228,13 @@ export const DocumentDocument = gql`
 }
     `;
 export const UploadDocumentDocument = gql`
-    mutation UploadDocument($content: String!, $title: String, $source: String) {
-  uploadDocument(content: $content, title: $title, source: $source) {
+    mutation UploadDocument($content: String!, $title: String, $source: String, $chunking: ChunkingStrategy) {
+  uploadDocument(
+    content: $content
+    title: $title
+    source: $source
+    chunking: $chunking
+  ) {
     id
     title
     source

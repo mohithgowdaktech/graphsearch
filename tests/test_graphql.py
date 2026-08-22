@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from tests.conftest import graphql
 from tests.pdf_fixture import make_pdf
 
@@ -121,6 +123,68 @@ def test_upload_text_file_via_multipart(client):
     payload = response.json()
     assert "errors" not in payload, payload.get("errors")
     assert payload["data"]["uploadFile"]["title"] == "notes"
+
+
+def test_upload_with_fixed_chunking(client):
+    content = "word " * 200
+    data = graphql(
+        client,
+        """
+        mutation Upload($content: String!) {
+          uploadDocument(content: $content, chunking: FIXED) { chunkCount }
+        }
+        """,
+        {"content": content},
+    )
+    assert data["uploadDocument"]["chunkCount"] > 1
+
+
+def test_upload_with_topic_lda_chunking(client):
+    pytest.importorskip("sklearn")
+    content = (
+        "The engine piston drives the crankshaft. A turbo raises engine torque sharply. "
+        "Crankshaft bearings need engine oil. Piston rings seal the engine cylinder. "
+        "The soprano sang the opening sonata. A violin answered the soprano melody. "
+        "Cello and violin carried the sonata. The orchestra closed the sonata quietly."
+    )
+    data = graphql(
+        client,
+        """
+        mutation Upload($content: String!) {
+          uploadDocument(content: $content, chunking: TOPIC_LDA) { chunkCount }
+        }
+        """,
+        {"content": content},
+    )
+    assert data["uploadDocument"]["chunkCount"] > 1
+
+
+def test_search_expand_returns_neighbor(client):
+    graphql(
+        client,
+        """
+        mutation Upload($content: String!) {
+          uploadDocument(content: $content, chunking: FIXED) { id }
+        }
+        """,
+        {"content": "word " * 200},
+    )
+    data = graphql(
+        client,
+        'query { search(query: "word", topK: 1, expand: 1) { text } }',
+    )
+    assert len(data["search"]) >= 2
+
+
+def test_unknown_chunking_enum_is_graphql_error(client):
+    response = client.post(
+        "/graphql",
+        json={
+            "query": "mutation { uploadDocument(content: \"x\", chunking: NOPE) { id } }"
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["errors"]
 
 
 def test_empty_upload_returns_graphql_error(client):
