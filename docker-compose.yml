@@ -1,12 +1,21 @@
 services:
   graphsearch:
     build: .
+    image: ghcr.io/mohithgowdak/graphsearch:latest
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       # Offline defaults — swap to real backends by uncommenting below.
       GRAPHSEARCH_EMBEDDINGS: ${GRAPHSEARCH_EMBEDDINGS:-hash}
       GRAPHSEARCH_LLM: ${GRAPHSEARCH_LLM:-extractive}
+      # Chunking: paragraph | fixed | sentence | recursive | markdown | html |
+      #           latex | semantic | sentence_nltk | contextual
+      # (sentence_spacy and topic_lda need extras that are not in the image)
+      GRAPHSEARCH_CHUNKING: ${GRAPHSEARCH_CHUNKING:-paragraph}
+      GRAPHSEARCH_CHUNK_SIZE: ${GRAPHSEARCH_CHUNK_SIZE:-800}
+      GRAPHSEARCH_CHUNK_OVERLAP: ${GRAPHSEARCH_CHUNK_OVERLAP:-100}
+      GRAPHSEARCH_CHUNK_EXPAND: ${GRAPHSEARCH_CHUNK_EXPAND:-0}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:

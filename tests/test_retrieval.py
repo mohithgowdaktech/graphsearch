@@ -59,3 +59,24 @@ def test_search_hits_carry_document_title(service):
     service.ingest("The warehouse is in Springfield.", title="locations")
     hits = service.search("where is the warehouse", top_k=1)
     assert hits[0].document_title == "locations"
+
+
+def test_expand_includes_neighbor_chunk(tmp_path):
+    from graphsearch.config import Settings
+    from graphsearch.rag import RagService
+
+    settings = Settings(
+        database_path=str(tmp_path / "expand.db"),
+        embeddings="hash",
+        llm="extractive",
+        chunk_size=20,
+        chunk_overlap=4,
+    )
+    service = RagService(settings)
+    try:
+        service.ingest("AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC DDDDDDDDDD", chunking="fixed")
+        hits = service.search("AAAAAAAAAA", top_k=1, expand=1)
+        assert len(hits) >= 2
+        assert {hit.idx for hit in hits} != {hits[0].idx}
+    finally:
+        service.close()

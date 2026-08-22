@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
-TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst"}
+TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".html", ".htm", ".tex", ".latex"}
 PDF_SUFFIXES = {".pdf"}
 SUPPORTED_SUFFIXES = TEXT_SUFFIXES | PDF_SUFFIXES
 

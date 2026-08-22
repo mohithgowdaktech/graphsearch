@@ -41,12 +41,15 @@
   }
   .card h2 { margin: 0 0 4px; font-size: 16px; }
   .card .hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
-  textarea, input[type="text"] {
+  textarea, input[type="text"], input[type="number"], select {
     width: 100%; border: 1px solid var(--border); border-radius: 8px;
     padding: 9px 11px; font: inherit; background: #fff; color: var(--text);
   }
   textarea { min-height: 110px; resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
-  textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+  .opts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .opts label { flex: 1; min-width: 140px; font-size: 12px; color: var(--muted); }
+  .opts label span { display: block; margin-bottom: 4px; }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   .row input { flex: 1; }
   button {
@@ -127,24 +130,42 @@
       <input id="title" type="text" placeholder="Title (optional)">
       <button id="addBtn">Add document</button>
     </div>
-    <div class="filedrop" id="drop">…or click / drop files here (.pdf, .md, .txt)</div>
-    <input id="file" type="file" accept=".md,.txt,.markdown,.rst,.pdf" multiple hidden>
+    <div class="opts">
+      <label><span>Chunking</span>
+        <select id="chunking">
+          <option value="PARAGRAPH">paragraph (default)</option>
+          <option value="FIXED">fixed</option>
+          <option value="SENTENCE">sentence</option>
+          <option value="RECURSIVE">recursive</option>
+          <option value="MARKDOWN">markdown</option>
+          <option value="HTML">html</option>
+          <option value="LATEX">latex</option>
+          <option value="SEMANTIC">semantic</option>
+          <option value="SENTENCE_NLTK">sentence_nltk</option>
+          <option value="SENTENCE_SPACY">sentence_spacy</option>
+          <option value="TOPIC_LDA">topic_lda</option>
+          <option value="CONTEXTUAL">contextual</option>
+        </select>
+      </label>
+    </div>
+    <div class="filedrop" id="drop">or click / drop files here (.pdf, .md, .txt, .html, .tex)</div>
+    <input id="file" type="file" accept=".md,.txt,.markdown,.rst,.pdf,.html,.htm,.tex,.latex" multiple hidden>
     <ul id="doclist"></ul>
     <div class="status" id="docStatus"></div>
     <details class="gql">
       <summary>Show the GraphQL</summary>
       <pre id="docGql"># pasted text:
-mutation Upload($content: String!, $title: String) {
-  uploadDocument(content: $content, title: $title) {
+mutation Upload($content: String!, $title: String, $chunking: ChunkingStrategy) {
+  uploadDocument(content: $content, title: $title, chunking: $chunking) {
     id
     title
     chunkCount
   }
 }
 
-# files (PDF/Markdown/text) as a GraphQL multipart request:
-mutation UploadFile($file: Upload!, $title: String) {
-  uploadFile(file: $file, title: $title) {
+# files as a GraphQL multipart request:
+mutation UploadFile($file: Upload!, $title: String, $chunking: ChunkingStrategy) {
+  uploadFile(file: $file, title: $title, chunking: $chunking) {
     id
     title
     chunkCount
@@ -160,6 +181,11 @@ mutation UploadFile($file: Upload!, $title: String) {
       <input id="question" type="text" placeholder="Ask anything about your documents...">
       <button id="askBtn">Answer</button>
       <button id="searchBtn" class="ghost">Search only</button>
+    </div>
+    <div class="opts">
+      <label><span>Expand neighbors</span>
+        <input id="expand" type="number" min="0" value="0" title="Include ±N adjacent chunks">
+      </label>
     </div>
     <div class="status" id="askStatus"></div>
     <div class="answer" id="answer"></div>
@@ -181,24 +207,30 @@ mutation UploadFile($file: Upload!, $title: String) {
   const $ = (id) => document.getElementById(id);
 
   const QUERIES = {
-    upload: `mutation Upload($content: String!, $title: String) {
-  uploadDocument(content: $content, title: $title) { id title chunkCount }
+    upload: `mutation Upload($content: String!, $title: String, $chunking: ChunkingStrategy) {
+  uploadDocument(content: $content, title: $title, chunking: $chunking) { id title chunkCount }
 }`,
     docs: `query { documents(limit: 50) { id title chunkCount } }`,
     del: `mutation Delete($id: ID!) { deleteDocument(id: $id) }`,
-    uploadFile: `mutation UploadFile($file: Upload!, $title: String) {
-  uploadFile(file: $file, title: $title) { id title chunkCount }
+    uploadFile: `mutation UploadFile($file: Upload!, $title: String, $chunking: ChunkingStrategy) {
+  uploadFile(file: $file, title: $title, chunking: $chunking) { id title chunkCount }
 }`,
-    answer: `query Ask($question: String!) {
-  answer(question: $question) {
+    answer: `query Ask($question: String!, $expand: Int) {
+  answer(question: $question, expand: $expand) {
     text
     sources { documentTitle text score }
   }
 }`,
-    search: `query Search($query: String!) {
-  search(query: $query) { documentTitle text score }
+    search: `query Search($query: String!, $expand: Int) {
+  search(query: $query, expand: $expand) { documentTitle text score }
 }`,
   };
+
+  function selectedChunking() { return $("chunking").value || null; }
+  function expandWindow() {
+    const n = parseInt($("expand").value, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
 
   async function gql(query, variables) {
     const res = await fetch("/graphql", {
@@ -257,7 +289,9 @@ mutation UploadFile($file: Upload!, $title: String) {
     }
     $("addBtn").disabled = true;
     try {
-      const data = await gql(QUERIES.upload, { content: trimmed, title: title || null });
+      const data = await gql(QUERIES.upload, {
+        content: trimmed, title: title || null, chunking: selectedChunking(),
+      });
       setStatus($("docStatus"),
         `Indexed "${data.uploadDocument.title || "untitled"}" (${data.uploadDocument.chunkCount} chunks).`);
       $("content").value = "";
@@ -292,7 +326,7 @@ mutation UploadFile($file: Upload!, $title: String) {
         const form = new FormData();
         form.append("operations", JSON.stringify({
           query: QUERIES.uploadFile,
-          variables: { file: null, title: file.name.replace(/\.[^.]+$/, "") },
+          variables: { file: null, title: file.name.replace(/\.[^.]+$/, ""), chunking: selectedChunking() },
         }));
         form.append("map", JSON.stringify({ "0": ["variables.file"] }));
         form.append("0", file);
@@ -351,12 +385,12 @@ mutation UploadFile($file: Upload!, $title: String) {
     $("askGql").textContent = kind === "answer" ? QUERIES.answer : QUERIES.search;
     try {
       if (kind === "answer") {
-        const data = await gql(QUERIES.answer, { question });
+        const data = await gql(QUERIES.answer, { question, expand: expandWindow() });
         $("answer").textContent = data.answer.text;
         $("answer").style.display = "block";
         renderSources(data.answer.sources);
       } else {
-        const data = await gql(QUERIES.search, { query: question });
+        const data = await gql(QUERIES.search, { query: question, expand: expandWindow() });
         renderSources(data.search);
       }
       setStatus($("askStatus"), "");

@@ -52,6 +52,10 @@ class LLM(ABC):
     def generate(self, question: str, sources: list[SearchHit]) -> str:
         """Produce an answer to ``question`` grounded in the retrieved ``sources``."""
 
+    def complete(self, prompt: str) -> str:
+        """Raw completion used by contextual chunking. Override in API backends."""
+        raise RuntimeError(f"{type(self).__name__} does not support complete()")
+
 
 class ExtractiveLLM(LLM):
     """Key-free fallback: returns the top retrieved passages as the answer."""
@@ -81,9 +85,12 @@ class OpenAILLM(LLM):
         self._model = model
 
     def generate(self, question: str, sources: list[SearchHit]) -> str:
+        return self.complete(build_prompt(question, sources))
+
+    def complete(self, prompt: str) -> str:
         response = self._client.chat.completions.create(
             model=self._model,
-            messages=[{"role": "user", "content": build_prompt(question, sources)}],
+            messages=[{"role": "user", "content": prompt}],
         )
         return response.choices[0].message.content or ""
 
@@ -103,10 +110,13 @@ class AnthropicLLM(LLM):
         self._model = model
 
     def generate(self, question: str, sources: list[SearchHit]) -> str:
+        return self.complete(build_prompt(question, sources))
+
+    def complete(self, prompt: str) -> str:
         response = self._client.messages.create(
             model=self._model,
             max_tokens=1024,
-            messages=[{"role": "user", "content": build_prompt(question, sources)}],
+            messages=[{"role": "user", "content": prompt}],
         )
         return "".join(block.text for block in response.content if block.type == "text")
 

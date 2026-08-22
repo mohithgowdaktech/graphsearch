@@ -9,21 +9,33 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# base settings is a pydantic class that defines the settings for the application
+# it defaults the configuration from environment variables and .env file
 class Settings(BaseSettings):
+    #settingsconfig helps to load the settings from the environment variables and .env file
     model_config = SettingsConfigDict(
         env_prefix="GRAPHSEARCH_", env_file=".env", extra="ignore"
     )
-
+    #below are the defaulted settings for the application
     # Storage
     database_path: str = "graphsearch.db"
 
     # Chunking
+    #   paragraph (default) | fixed | sentence | recursive | markdown | html |
+    #   latex | semantic | sentence_nltk | sentence_spacy | topic_lda | contextual
+    chunking: str = "paragraph"
     chunk_size: int = 800
     chunk_overlap: int = 100
+    semantic_breakpoint: float = 0.25
+    contextual_base: str = "paragraph"
+    chunk_expand: int = 0
+    spacy_model: str = "en_core_web_sm"
+    lda_topics: int = 5
+    lda_max_iter: int = 10
 
     # Retrieval
     default_top_k: int = 4
@@ -48,7 +60,38 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
 
+    @model_validator(mode="after")
+    def _check_chunking(self) -> Settings:
+        """Reject bad chunking config at startup rather than on the first upload."""
+        from .chunking import CHUNKING_STRATEGIES
 
-@lru_cache
+        if self.chunk_size <= 0:
+            raise ValueError("GRAPHSEARCH_CHUNK_SIZE must be positive")
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError(
+                f"GRAPHSEARCH_CHUNK_OVERLAP ({self.chunk_overlap}) must be smaller than "
+                f"GRAPHSEARCH_CHUNK_SIZE ({self.chunk_size})"
+            )
+        if self.chunk_expand < 0:
+            raise ValueError("GRAPHSEARCH_CHUNK_EXPAND cannot be negative")
+        if self.lda_topics < 2:
+            raise ValueError("GRAPHSEARCH_LDA_TOPICS must be at least 2")
+        if self.lda_max_iter < 1:
+            raise ValueError("GRAPHSEARCH_LDA_MAX_ITER must be at least 1")
+        for field, value in (
+            ("GRAPHSEARCH_CHUNKING", self.chunking),
+            ("GRAPHSEARCH_CONTEXTUAL_BASE", self.contextual_base),
+        ):
+            if value.lower() not in CHUNKING_STRATEGIES:
+                raise ValueError(
+                    f"{field}={value!r} is not a known strategy. "
+                    f"Choose one of: {', '.join(CHUNKING_STRATEGIES)}"
+                )
+        if self.contextual_base.lower() == "contextual":
+            raise ValueError("GRAPHSEARCH_CONTEXTUAL_BASE cannot be 'contextual'")
+        return self
+
+
+@lru_cache   # this allows me not to read the env everytime I call get_settings
 def get_settings() -> Settings:
     return Settings()

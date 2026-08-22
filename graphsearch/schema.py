@@ -9,6 +9,7 @@ I/O (SQLite, provider APIs) never stalls the event loop.
 from __future__ import annotations
 
 import asyncio
+import enum
 from pathlib import Path
 
 import strawberry
@@ -19,6 +20,22 @@ from .db import DocumentRecord
 from .extract import extract_text
 from .rag import RagService
 from .vectorstore import SearchHit
+
+
+@strawberry.enum
+class ChunkingStrategy(enum.Enum):
+    PARAGRAPH = "paragraph"
+    FIXED = "fixed"
+    SENTENCE = "sentence"
+    RECURSIVE = "recursive"
+    MARKDOWN = "markdown"
+    HTML = "html"
+    LATEX = "latex"
+    SEMANTIC = "semantic"
+    SENTENCE_NLTK = "sentence_nltk"
+    SENTENCE_SPACY = "sentence_spacy"
+    TOPIC_LDA = "topic_lda"
+    CONTEXTUAL = "contextual"
 
 
 @strawberry.type
@@ -76,13 +93,25 @@ def _service(info: Info) -> RagService:
 @strawberry.type
 class Query:
     @strawberry.field(description="Ask a question and get an answer grounded in your documents.")
-    async def answer(self, info: Info, question: str, top_k: int | None = None) -> Answer:
-        result = await asyncio.to_thread(_service(info).answer, question, top_k)
+    async def answer(
+        self,
+        info: Info,
+        question: str,
+        top_k: int | None = None,
+        expand: int | None = None,
+    ) -> Answer:
+        result = await asyncio.to_thread(_service(info).answer, question, top_k, expand)
         return Answer(text=result.text, sources=[Chunk.from_hit(h) for h in result.sources])
 
     @strawberry.field(description="Semantic search: return the most relevant chunks for a query.")
-    async def search(self, info: Info, query: str, top_k: int | None = None) -> list[Chunk]:
-        hits = await asyncio.to_thread(_service(info).search, query, top_k)
+    async def search(
+        self,
+        info: Info,
+        query: str,
+        top_k: int | None = None,
+        expand: int | None = None,
+    ) -> list[Chunk]:
+        hits = await asyncio.to_thread(_service(info).search, query, top_k, expand)
         return [Chunk.from_hit(h) for h in hits]
 
     @strawberry.field(description="List ingested documents, newest first.")
@@ -105,8 +134,12 @@ class Mutation:
         content: str,
         title: str | None = None,
         source: str | None = None,
+        chunking: ChunkingStrategy | None = None,
     ) -> Document:
-        record = await asyncio.to_thread(_service(info).ingest, content, title, source)
+        strategy = chunking.value if chunking is not None else None
+        record = await asyncio.to_thread(
+            _service(info).ingest, content, title, source, strategy
+        )
         return Document.from_record(record)
 
     @strawberry.mutation(
@@ -119,15 +152,18 @@ class Mutation:
         file: Upload,
         title: str | None = None,
         source: str | None = None,
+        chunking: ChunkingStrategy | None = None,
     ) -> Document:
         filename = getattr(file, "filename", None) or "upload"
         data = await file.read()
         content = await asyncio.to_thread(extract_text, filename, data)
+        strategy = chunking.value if chunking is not None else None
         record = await asyncio.to_thread(
             _service(info).ingest,
             content,
             title or Path(filename).stem,
             source or filename,
+            strategy,
         )
         return Document.from_record(record)
 

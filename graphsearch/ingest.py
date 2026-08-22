@@ -20,6 +20,11 @@ from .rag import RagService
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ingest text/markdown files into GraphSearch")
     parser.add_argument("path", type=Path, help="File or directory to ingest")
+    parser.add_argument(
+        "--chunking",
+        default=None,
+        help="Chunking strategy (default: GRAPHSEARCH_CHUNKING / paragraph)",
+    )
     args = parser.parse_args(argv)
 
     if not args.path.exists():
@@ -43,7 +48,9 @@ def main(argv: list[str] | None = None) -> int:
         for path in files:
             try:
                 content = extract_text(path.name, path.read_bytes())
-                record = service.ingest(content, title=path.stem, source=str(path))
+                record = service.ingest(
+                    content, title=path.stem, source=str(path), chunking=args.chunking
+                )
                 print(f"ingested {path} -> {record.id} ({record.chunk_count} chunks)")
             except ValueError as exc:
                 print(f"skipped {path}: {exc}", file=sys.stderr)

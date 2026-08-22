@@ -23,8 +23,10 @@ backends, so no API keys are needed.
 
 ## Adding a backend
 
-The three pipeline interfaces live in:
+The pipeline interfaces live in:
 
+- `graphsearch/chunking/` — subclass `Chunker`, implement `chunk()`,
+  register in `create_chunker()`.
 - `graphsearch/embeddings.py` — subclass `Embedder`, implement `embed()`,
   register in `create_embedder()`.
 - `graphsearch/vectorstore.py` — subclass `VectorStore`, implement `search()`.
