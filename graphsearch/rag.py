@@ -9,7 +9,8 @@ from .config import Settings
 from .db import Database, DocumentRecord
 from .embeddings import Embedder, create_embedder
 from .llm import LLM, create_llm
-from .vectorstore import SearchHit, SqliteVectorStore, VectorStore
+from .rerank import Reranker, create_reranker
+from .vectorstore import SearchHit, VectorStore, create_vector_store
 
 
 @dataclass
@@ -19,7 +20,7 @@ class AnswerResult:
 
 
 class RagService:
-    """Ties together the database, embedder, vector store, and LLM."""
+    """Ties together the database, embedder, vector store, re-ranker, and LLM."""
 
     def __init__(
         self,
@@ -28,12 +29,14 @@ class RagService:
         embedder: Embedder | None = None,
         vector_store: VectorStore | None = None,
         llm: LLM | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self.settings = settings
         self.db = db or Database(settings.database_path)
         self.embedder = embedder or create_embedder(settings)
-        self.vector_store = vector_store or SqliteVectorStore(self.db)
+        self.vector_store = vector_store or create_vector_store(settings, self.db)
         self.llm = llm or create_llm(settings)
+        self.reranker = reranker or create_reranker(settings, llm=self.llm)
         self._chunkers: dict[str, Chunker] = {}
 
     def _chunker(self, name: str | None) -> Chunker:
@@ -96,10 +99,16 @@ class RagService:
     def search(
         self, query: str, top_k: int | None = None, expand: int | None = None
     ) -> list[SearchHit]:
-        """Embed the query and return the most similar chunks."""
+        """Embed the query, retrieve candidates, re-rank, and return the best chunks."""
         top_k = top_k or self.settings.default_top_k
+        # When re-ranking is active, pull a wider candidate pool for it to reorder.
+        if self.settings.rerank.lower() == "none":
+            candidate_k = top_k
+        else:
+            candidate_k = max(top_k, self.settings.rerank_candidates)
         query_vector = self.embedder.embed([query])[0]
-        hits = self.vector_store.search(query_vector, top_k)
+        hits = self.vector_store.search(query_vector, candidate_k, query_text=query)
+        hits = self.reranker.rerank(query, hits, top_k)
         return self._expand(hits, expand)
 
     def answer(

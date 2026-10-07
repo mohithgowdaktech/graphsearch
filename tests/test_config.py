@@ -56,3 +56,38 @@ def test_env_vars_are_read(monkeypatch):
     settings = Settings()
     assert settings.chunking == "recursive"
     assert settings.chunk_size == 300
+
+
+def test_unknown_rerank_strategy_fails():
+    with pytest.raises(ValidationError, match="is not valid"):
+        Settings(rerank="nope")
+
+
+def test_rerank_candidates_must_be_positive():
+    with pytest.raises(ValidationError, match="RERANK_CANDIDATES must be at least 1"):
+        Settings(rerank="none", rerank_candidates=0)
+
+
+def test_llm_rerank_requires_generative_llm():
+    with pytest.raises(ValidationError, match="requires a generative LLM"):
+        Settings(rerank="llm", llm="extractive")
+
+
+def test_llm_rerank_allowed_with_openai():
+    settings = Settings(rerank="llm", llm="openai", openai_api_key="x")
+    assert settings.rerank == "llm"
+
+
+def test_unknown_vector_store_fails():
+    with pytest.raises(ValidationError, match="is not valid"):
+        Settings(vector_store="nope")
+
+
+def test_hnsw_m_must_be_at_least_two():
+    with pytest.raises(ValidationError, match="HNSW_M must be at least 2"):
+        Settings(hnsw_m=1)
+
+
+def test_hnsw_ef_search_must_be_positive():
+    with pytest.raises(ValidationError, match="HNSW_EF_SEARCH must be at least 1"):
+        Settings(hnsw_ef_search=0)

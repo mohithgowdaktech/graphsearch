@@ -71,7 +71,7 @@ class ExtractiveLLM(LLM):
 
 
 class OpenAILLM(LLM):
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: str = "") -> None:
         try:
             from openai import OpenAI
         except ImportError as exc:  # pragma: no cover
@@ -81,7 +81,7 @@ class OpenAILLM(LLM):
             ) from exc
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY must be set for GRAPHSEARCH_LLM=openai")
-        self._client = OpenAI(api_key=api_key)
+        self._client = OpenAI(api_key=api_key, base_url=base_url or None)
         self._model = model
 
     def generate(self, question: str, sources: list[SearchHit]) -> str:
@@ -96,7 +96,9 @@ class OpenAILLM(LLM):
 
 
 class AnthropicLLM(LLM):
-    def __init__(self, api_key: str, model: str = "claude-sonnet-5") -> None:
+    def __init__(
+        self, api_key: str, model: str = "claude-sonnet-5", base_url: str = ""
+    ) -> None:
         try:
             from anthropic import Anthropic
         except ImportError as exc:  # pragma: no cover
@@ -106,7 +108,7 @@ class AnthropicLLM(LLM):
             ) from exc
         if not api_key:
             raise RuntimeError("ANTHROPIC_API_KEY must be set for GRAPHSEARCH_LLM=anthropic")
-        self._client = Anthropic(api_key=api_key)
+        self._client = Anthropic(api_key=api_key, base_url=base_url or None)
         self._model = model
 
     def generate(self, question: str, sources: list[SearchHit]) -> str:
@@ -125,7 +127,11 @@ def create_llm(settings: Settings) -> LLM:
     if settings.llm == "extractive":
         return ExtractiveLLM()
     if settings.llm == "openai":
-        return OpenAILLM(settings.openai_api_key, settings.openai_model)
+        return OpenAILLM(
+            settings.openai_api_key, settings.openai_model, settings.openai_base_url
+        )
     if settings.llm == "anthropic":
-        return AnthropicLLM(settings.anthropic_api_key, settings.anthropic_model)
+        return AnthropicLLM(
+            settings.anthropic_api_key, settings.anthropic_model, settings.anthropic_base_url
+        )
     raise ValueError(f"Unknown LLM backend: {settings.llm!r}")

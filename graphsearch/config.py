@@ -40,6 +40,21 @@ class Settings(BaseSettings):
     # Retrieval
     default_top_k: int = 4
 
+    # Vector store backend: "sqlite" (default, exact O(N) scan, zero deps) or
+    #   "hnsw" (FAISS approximate nearest-neighbour, scales to millions of chunks).
+    vector_store: str = "sqlite"
+    hnsw_m: int = 16
+    hnsw_ef_construction: int = 200
+    hnsw_ef_search: int = 64
+
+    # Re-ranking (second-stage): "none" (default, offline identity),
+    #   "llm" (uses the configured generative LLM), or "cross_encoder"
+    #   (local sentence-transformers model, needs torch).
+    rerank: str = "none"
+    # How many first-stage candidates to re-rank before cutting to top_k.
+    rerank_candidates: int = 20
+    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
     # Backends: which implementation to use for each pipeline stage.
     #   embeddings: "hash" (offline, no key needed), "local" (sentence-transformers), or "openai"
     #   llm: "extractive" (offline), "openai", or "anthropic"
@@ -55,6 +70,10 @@ class Settings(BaseSettings):
     # Provider keys (no prefix — conventional env var names)
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
+
+    # Optional base URLs for proxies / gateways (empty = provider default)
+    openai_base_url: str = Field(default="", alias="OPENAI_BASE_URL")
+    anthropic_base_url: str = Field(default="", alias="ANTHROPIC_BASE_URL")
 
     # Server
     host: str = "0.0.0.0"
@@ -89,6 +108,41 @@ class Settings(BaseSettings):
                 )
         if self.contextual_base.lower() == "contextual":
             raise ValueError("GRAPHSEARCH_CONTEXTUAL_BASE cannot be 'contextual'")
+        return self
+
+    @model_validator(mode="after")
+    def _check_rerank(self) -> Settings:
+        """Reject bad re-ranking config at startup."""
+        valid = {"none", "llm", "cross_encoder"}
+        if self.rerank.lower() not in valid:
+            raise ValueError(
+                f"GRAPHSEARCH_RERANK={self.rerank!r} is not valid. "
+                f"Choose one of: {', '.join(sorted(valid))}"
+            )
+        if self.rerank_candidates < 1:
+            raise ValueError("GRAPHSEARCH_RERANK_CANDIDATES must be at least 1")
+        if self.rerank.lower() == "llm" and self.llm == "extractive":
+            raise ValueError(
+                "GRAPHSEARCH_RERANK=llm requires a generative LLM. "
+                "Set GRAPHSEARCH_LLM=openai or anthropic."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_vector_store(self) -> Settings:
+        """Reject bad vector-store config at startup."""
+        valid = {"sqlite", "hnsw"}
+        if self.vector_store.lower() not in valid:
+            raise ValueError(
+                f"GRAPHSEARCH_VECTOR_STORE={self.vector_store!r} is not valid. "
+                f"Choose one of: {', '.join(sorted(valid))}"
+            )
+        if self.hnsw_m < 2:
+            raise ValueError("GRAPHSEARCH_HNSW_M must be at least 2")
+        if self.hnsw_ef_construction < 1:
+            raise ValueError("GRAPHSEARCH_HNSW_EF_CONSTRUCTION must be at least 1")
+        if self.hnsw_ef_search < 1:
+            raise ValueError("GRAPHSEARCH_HNSW_EF_SEARCH must be at least 1")
         return self
 
 

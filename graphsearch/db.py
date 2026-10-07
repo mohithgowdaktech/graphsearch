@@ -7,6 +7,7 @@ table and searched in memory with numpy (see ``vectorstore.py``).
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import uuid
@@ -31,6 +32,21 @@ CREATE TABLE IF NOT EXISTS chunks (
     embedding BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
+"""
+
+# FTS5 virtual table for BM25 keyword search.
+# Kept separate from _SCHEMA so a missing FTS5 build degrades gracefully.
+_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    chunk_id UNINDEXED,
+    text,
+    tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_fts_delete
+BEFORE DELETE ON chunks
+BEGIN
+    DELETE FROM chunks_fts WHERE chunk_id = OLD.id;
+END;
 """
 
 
@@ -61,6 +77,29 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
         self._lock = threading.Lock()
+        self._fts_enabled = self._setup_fts()
+
+    def _setup_fts(self) -> bool:
+        """Create FTS5 table and trigger. Returns False if FTS5 is unavailable."""
+        try:
+            self._conn.executescript(_FTS_SCHEMA)
+            self._backfill_fts()
+            return True
+        except sqlite3.OperationalError:
+            return False
+
+    def _backfill_fts(self) -> None:
+        """Populate FTS for chunks that pre-date this feature."""
+        count = self._conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
+        if count > 0:
+            return
+        chunk_count = self._conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        if chunk_count == 0:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO chunks_fts(chunk_id, text) SELECT id, text FROM chunks"
+            )
 
     def close(self) -> None:
         self._conn.close()
@@ -79,6 +118,16 @@ class Database:
             raise ValueError("chunks and embeddings must have the same length")
         doc_id = uuid.uuid4().hex
         created_at = datetime.now(timezone.utc).isoformat()
+        chunk_rows = [
+            (
+                uuid.uuid4().hex,
+                doc_id,
+                i,
+                chunk,
+                np.asarray(emb, dtype=np.float32).tobytes(),
+            )
+            for i, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=True))
+        ]
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO documents (id, title, source, content, created_at)"
@@ -88,17 +137,13 @@ class Database:
             self._conn.executemany(
                 "INSERT INTO chunks (id, document_id, idx, text, embedding)"
                 " VALUES (?, ?, ?, ?, ?)",
-                [
-                    (
-                        uuid.uuid4().hex,
-                        doc_id,
-                        i,
-                        chunk,
-                        np.asarray(emb, dtype=np.float32).tobytes(),
-                    )
-                    for i, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=True))
-                ],
+                chunk_rows,
             )
+            if self._fts_enabled:
+                self._conn.executemany(
+                    "INSERT INTO chunks_fts(chunk_id, text) VALUES (?, ?)",
+                    [(row[0], row[3]) for row in chunk_rows],
+                )
         return DocumentRecord(doc_id, title, source, content, created_at, len(chunks))
 
     def get_document(self, doc_id: str) -> DocumentRecord | None:
@@ -148,5 +193,35 @@ class Database:
             " WHERE c.document_id = ? AND c.idx BETWEEN ? AND ?"
             " ORDER BY c.idx",
             (document_id, idx - window, idx + window),
+        ).fetchall()
+        return [ChunkRecord(*row) for row in rows]
+
+    def bm25_search(self, query: str, limit: int) -> list[tuple[str, float]]:
+        """Keyword search via SQLite FTS5 BM25. Returns (chunk_id, score) pairs, higher = better."""
+        if not self._fts_enabled:
+            return []
+        terms = re.findall(r"\w+", query)
+        if not terms:
+            return []
+        try:
+            rows = self._conn.execute(
+                "SELECT chunk_id, rank FROM chunks_fts WHERE text MATCH ? ORDER BY rank LIMIT ?",
+                (" ".join(terms), limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        # FTS5 rank is negative (more negative = better match); negate for "higher = better"
+        return [(chunk_id, -rank) for chunk_id, rank in rows]
+
+    def get_chunks_by_ids(self, chunk_ids: list[str]) -> list[ChunkRecord]:
+        """Fetch full chunk records for a list of chunk IDs."""
+        if not chunk_ids:
+            return []
+        placeholders = ",".join("?" * len(chunk_ids))
+        rows = self._conn.execute(
+            f"SELECT c.id, c.document_id, c.idx, c.text, d.title"
+            f" FROM chunks c JOIN documents d ON d.id = c.document_id"
+            f" WHERE c.id IN ({placeholders})",
+            chunk_ids,
         ).fetchall()
         return [ChunkRecord(*row) for row in rows]
