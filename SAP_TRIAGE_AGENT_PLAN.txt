@@ -1,0 +1,884 @@
+================================================================================
+SAP INCIDENT TRIAGE AGENT — BUILD PLAN
+================================================================================
+Date: 2026-09-29
+Goal: Autonomous AI workflow that investigates SAP support incidents,
+      finds root cause, and produces a structured RCA report.
+      Deployed on SAP BTP Cloud Foundry.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+WHAT YOU ARE BUILDING
+--------------------------------------------------------------------------------
+
+NOT a chatbot.
+
+An autonomous AI workflow that:
+  - Takes a PO number + error description as input
+  - Independently investigates the SAP system via MCP tools
+  - Produces a structured Root Cause Analysis (RCA) report
+  - Suggests exact fix steps + SAP note numbers
+
+Human touches it TWICE: submit the incident, read the report.
+The agent does everything in between.
+
+
+--------------------------------------------------------------------------------
+THE PROBLEM IT SOLVES
+--------------------------------------------------------------------------------
+
+Today a SAP support engineer:
+  1. Gets a ticket: "Goods receipt failing on PO 4500012345"
+  2. Manually checks SM21, SLG1, ST22 logs
+  3. Looks up error codes
+  4. Cross-references material, vendor, plant config
+  5. Writes up findings manually
+  Time: 30-90 minutes per incident
+
+With this agent:
+  1. Paste PO number + error into the UI
+  2. Click Submit
+  3. Read the RCA report in 30 seconds
+  Time: 30 seconds
+
+
+--------------------------------------------------------------------------------
+ARCHITECTURE
+--------------------------------------------------------------------------------
+
+BTP Account
+  │
+  ├── CF App 1: sap-triage-backend   (python_buildpack)
+  │     └── FastAPI server
+  │           ├── POST /triage       ← receives incident, starts workflow
+  │           ├── GET  /report/{id}  ← returns completed RCA report
+  │           ├── workflow.py        ← autonomous agent loop
+  │           └── mcp_client.py     ← connects to SAP Public Cloud MCP
+  │
+  └── CF App 2: sap-triage-ui        (nodejs_buildpack via approuter)
+        └── React frontend
+              ├── TriggerForm        ← paste PO + error, submit
+              └── ReportView         ← structured report display
+
+
+--------------------------------------------------------------------------------
+PROJECT FOLDER STRUCTURE
+--------------------------------------------------------------------------------
+
+sap-triage-agent/
+│
+├── backend/
+│   ├── main.py            FastAPI app — /triage and /report endpoints
+│   ├── workflow.py        Autonomous agent loop (Claude + MCP tools)
+│   ├── mcp_client.py      SAP Public Cloud MCP connection + tool calls
+│   ├── prompts.py         System prompt for the triage agent
+│   ├── models.py          Pydantic schemas for report output
+│   ├── pyproject.toml     Python dependencies
+│   └── manifest.yml       BTP CF deployment config
+│
+└── frontend/
+    ├── src/
+    │   ├── App.tsx
+    │   ├── TriggerForm.tsx
+    │   └── ReportView.tsx
+    ├── package.json
+    ├── vite.config.ts
+    └── approuter/
+        ├── package.json
+        ├── xs-app.json
+        └── manifest.yml
+
+
+--------------------------------------------------------------------------------
+FILE BY FILE — WHAT TO WRITE
+--------------------------------------------------------------------------------
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/pyproject.toml
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sap-triage-agent"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "anthropic>=0.30",
+    "mcp>=1.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.2",
+    "httpx>=0.27",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+triage-agent = "main:run"
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/models.py
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+from pydantic import BaseModel
+from typing import Literal
+
+class IncidentRequest(BaseModel):
+    po_number: str           # e.g. "4500012345"
+    error_description: str   # e.g. "Goods receipt posting fails with error M7 022"
+    company_code: str = "1010"
+    plant: str = "1010"
+
+class EvidenceItem(BaseModel):
+    check: str       # what was checked
+    finding: str     # what was found
+    status: Literal["OK", "ANOMALY", "WARNING", "UNKNOWN"]
+
+class TriageReport(BaseModel):
+    incident_id: str
+    object: str
+    status: Literal["ROOT_CAUSE_FOUND", "INCONCLUSIVE", "NEEDS_HUMAN"]
+    summary: str
+    evidence: list[EvidenceItem]
+    root_cause: str
+    fix_steps: list[str]
+    sap_notes: list[str]
+    confidence: Literal["HIGH", "MEDIUM", "LOW"]
+    investigation_steps: int
+    time_taken: str
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/prompts.py
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+TRIAGE_SYSTEM_PROMPT = """
+You are a senior SAP support engineer with 15 years of experience in
+S/4HANA Public Cloud. You investigate SAP system incidents autonomously.
+
+When given an incident (PO number + error), follow this workflow:
+
+STEP 1 - GATHER
+  Call tools to fetch all relevant SAP objects:
+  - Purchase Order header and line items
+  - Material master data for each line item
+  - Vendor master data
+  - Plant configuration
+  - Any posted documents or error logs
+
+STEP 2 - ANALYZE
+  Check each object for known problem patterns:
+  - Blocked statuses (payment block, posting block, delivery block)
+  - Missing configuration (no price, no account assignment, no GR indicator)
+  - Mismatched values (currency, UOM, company code)
+  - Tolerance violations
+
+STEP 3 - CORRELATE
+  Connect the error code from the incident to the specific
+  misconfiguration or data issue you found.
+
+STEP 4 - CONCLUDE
+  State the root cause clearly with evidence from the data.
+
+STEP 5 - RECOMMEND
+  Give exact transaction codes and field-level fix steps.
+  Include SAP note numbers if relevant.
+
+RULES:
+  - Do not stop until you have a root cause or have tried all available tools
+  - Always check at least 5 different objects before concluding INCONCLUSIVE
+  - Be specific — "vendor payment terms missing in company code 1010" not "config issue"
+  - Output must match the TriageReport JSON schema exactly
+"""
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/mcp_client.py
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Phase 1: Mock MCP client (use this to build and test the workflow)
+# Phase 2: Replace with real SAP Public Cloud MCP connection
+
+import json
+
+class MockSAPMCPClient:
+    """
+    Returns realistic mock SAP data.
+    Replace each method with real MCP tool calls in Phase 2.
+    """
+
+    def list_tools(self) -> list[dict]:
+        return [
+            {
+                "name": "get_purchase_order",
+                "description": "Fetch PO header and line items from S/4HANA",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "po_number": {"type": "string"}
+                    },
+                    "required": ["po_number"]
+                }
+            },
+            {
+                "name": "get_material",
+                "description": "Fetch material master data",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "string"},
+                        "plant": {"type": "string"}
+                    },
+                    "required": ["material_id"]
+                }
+            },
+            {
+                "name": "get_vendor",
+                "description": "Fetch vendor master data",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "vendor_id": {"type": "string"},
+                        "company_code": {"type": "string"}
+                    },
+                    "required": ["vendor_id"]
+                }
+            },
+            {
+                "name": "get_plant_config",
+                "description": "Fetch plant configuration for a material",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "material_id": {"type": "string"},
+                        "plant": {"type": "string"}
+                    },
+                    "required": ["material_id", "plant"]
+                }
+            },
+            {
+                "name": "get_error_log",
+                "description": "Fetch application error logs for an object",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "object_id": {"type": "string"},
+                        "object_type": {"type": "string"}
+                    },
+                    "required": ["object_id"]
+                }
+            }
+        ]
+
+    def call_tool(self, name: str, inputs: dict) -> str:
+        if name == "get_purchase_order":
+            return json.dumps({
+                "po_number": inputs["po_number"],
+                "vendor": "V-100045",
+                "company_code": "1010",
+                "status": "Active",
+                "gr_based_iv": True,
+                "lines": [
+                    {
+                        "line": 1,
+                        "material": "MAT-100023",
+                        "quantity": 50,
+                        "uom": "EA",
+                        "net_price": 45.20,
+                        "plant": "1010",
+                        "account_assignment": "K",
+                        "cost_center": "CC-1000"
+                    }
+                ]
+            })
+
+        if name == "get_material":
+            return json.dumps({
+                "material_id": inputs["material_id"],
+                "description": "Industrial Bolt M8x50",
+                "material_type": "ROH",
+                "base_uom": "EA",
+                "valuation_class": "3000",
+                "moving_avg_price": 0.00,    # <-- THIS IS THE PROBLEM
+                "plant": inputs.get("plant", "1010"),
+                "mrp_type": "PD",
+                "procurement_type": "F"
+            })
+
+        if name == "get_vendor":
+            return json.dumps({
+                "vendor_id": inputs["vendor_id"],
+                "name": "Precision Parts GmbH",
+                "country": "DE",
+                "payment_terms": "ZB01",
+                "payment_terms_in_company_code": None,  # <-- MISSING
+                "account_group": "KRED",
+                "posting_block": False,
+                "payment_block": False
+            })
+
+        if name == "get_plant_config":
+            return json.dumps({
+                "material_id": inputs["material_id"],
+                "plant": inputs["plant"],
+                "valuation_area": "1010",
+                "price_control": "V",
+                "moving_avg_price": 0.00,
+                "standard_price": 0.00,
+                "stock_quantity": 0,
+                "gr_processing_time": 1
+            })
+
+        if name == "get_error_log":
+            return json.dumps({
+                "object_id": inputs["object_id"],
+                "errors": [
+                    {
+                        "message_class": "M7",
+                        "message_number": "022",
+                        "message": "Price of material MAT-100023 is zero",
+                        "timestamp": "2026-09-29T18:42:00Z"
+                    }
+                ]
+            })
+
+        return json.dumps({"error": f"Unknown tool: {name}"})
+
+
+# Phase 2: Real MCP Client
+# Uncomment and configure when you have SAP Public Cloud MCP credentials
+#
+# from mcp import ClientSession, StdioServerParameters
+#
+# class SAPPublicCloudMCPClient:
+#     def __init__(self, service_key: dict):
+#         self.service_key = service_key
+#
+#     async def list_tools(self):
+#         async with ClientSession(...) as session:
+#             return await session.list_tools()
+#
+#     async def call_tool(self, name: str, inputs: dict):
+#         async with ClientSession(...) as session:
+#             return await session.call_tool(name, inputs)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/workflow.py
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+import json
+import time
+import anthropic
+from models import IncidentRequest, TriageReport
+from mcp_client import MockSAPMCPClient
+from prompts import TRIAGE_SYSTEM_PROMPT
+
+REPORT_SCHEMA = TriageReport.model_json_schema()
+
+def run_triage(incident: IncidentRequest) -> TriageReport:
+    start = time.time()
+    mcp = MockSAPMCPClient()
+    client = anthropic.Anthropic()
+
+    # get all available SAP tools from MCP
+    tools = mcp.list_tools()
+
+    # add one final tool: structured output
+    tools.append({
+        "name": "submit_rca_report",
+        "description": "Submit the completed Root Cause Analysis report. Call this when you have found the root cause or exhausted all leads.",
+        "input_schema": REPORT_SCHEMA
+    })
+
+    messages = [
+        {
+            "role": "user",
+            "content": (
+                f"Investigate this SAP incident:\n\n"
+                f"PO Number: {incident.po_number}\n"
+                f"Company Code: {incident.company_code}\n"
+                f"Plant: {incident.plant}\n"
+                f"Error: {incident.error_description}\n\n"
+                f"Investigate autonomously and submit your RCA report."
+            )
+        }
+    ]
+
+    step_count = 0
+    report = None
+
+    # agent loop — runs until Claude submits the RCA report
+    while report is None:
+        response = client.messages.create(
+            model="claude-sonnet-5",
+            max_tokens=4096,
+            system=TRIAGE_SYSTEM_PROMPT,
+            tools=tools,
+            messages=messages
+        )
+
+        messages.append({"role": "assistant", "content": response.content})
+        tool_results = []
+
+        for block in response.content:
+            if block.type != "tool_use":
+                continue
+
+            step_count += 1
+
+            if block.name == "submit_rca_report":
+                # agent is done — capture the structured report
+                data = block.input
+                data["incident_id"] = f"INC-{int(time.time())}"
+                data["investigation_steps"] = step_count
+                data["time_taken"] = f"{time.time() - start:.1f} seconds"
+                report = TriageReport(**data)
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": "Report submitted successfully."
+                })
+            else:
+                # call the SAP MCP tool
+                result = mcp.call_tool(block.name, block.input)
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": result
+                })
+
+        if tool_results:
+            messages.append({"role": "user", "content": tool_results})
+
+        # safety: stop if agent loops too long
+        if step_count > 20:
+            break
+
+    return report
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/main.py
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+import uuid
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from models import IncidentRequest, TriageReport
+from workflow import run_triage
+
+app = FastAPI(title="SAP Triage Agent")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# in-memory store for reports (use DB in production)
+reports: dict[str, TriageReport] = {}
+
+@app.post("/triage", response_model=dict)
+def trigger_triage(incident: IncidentRequest):
+    report = run_triage(incident)
+    report_id = str(uuid.uuid4())
+    reports[report_id] = report
+    return {"report_id": report_id, "status": "complete"}
+
+@app.get("/report/{report_id}", response_model=TriageReport)
+def get_report(report_id: str):
+    return reports[report_id]
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+def run():
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+if __name__ == "__main__":
+    run()
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+backend/manifest.yml  (BTP deployment)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+applications:
+- name: sap-triage-backend
+  memory: 512M
+  disk_quota: 1G
+  buildpacks:
+    - python_buildpack
+  command: python -m uvicorn main:app --host 0.0.0.0 --port 8080
+  env:
+    ANTHROPIC_API_KEY: your-key-here
+    PORT: 8080
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+frontend/src/App.tsx  (complete UI)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+import { useState } from "react"
+
+const API = "http://localhost:8000"   // change to CF URL after deploy
+
+type EvidenceItem = {
+  check: string
+  finding: string
+  status: "OK" | "ANOMALY" | "WARNING" | "UNKNOWN"
+}
+
+type Report = {
+  incident_id: string
+  object: string
+  status: string
+  summary: string
+  evidence: EvidenceItem[]
+  root_cause: string
+  fix_steps: string[]
+  sap_notes: string[]
+  confidence: string
+  investigation_steps: number
+  time_taken: string
+}
+
+const statusColor = {
+  OK: "#22c55e",
+  ANOMALY: "#ef4444",
+  WARNING: "#f59e0b",
+  UNKNOWN: "#94a3b8",
+}
+
+export default function App() {
+  const [poNumber, setPoNumber] = useState("")
+  const [error, setError] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [report, setReport] = useState<Report | null>(null)
+
+  async function submit() {
+    setLoading(true)
+    setReport(null)
+    const res = await fetch(`${API}/triage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        po_number: poNumber,
+        error_description: error,
+        company_code: "1010",
+        plant: "1010",
+      }),
+    })
+    const { report_id } = await res.json()
+    const rep = await fetch(`${API}/report/${report_id}`)
+    setReport(await rep.json())
+    setLoading(false)
+  }
+
+  return (
+    <div style={{ maxWidth: 800, margin: "40px auto", fontFamily: "sans-serif", padding: "0 20px" }}>
+      <h1 style={{ color: "#1e293b" }}>SAP Incident Triage Agent</h1>
+      <p style={{ color: "#64748b" }}>Submit an incident. The agent investigates autonomously and returns a Root Cause Analysis.</p>
+
+      <div style={{ background: "#f8fafc", padding: 24, borderRadius: 8, marginBottom: 24 }}>
+        <div style={{ marginBottom: 16 }}>
+          <label style={{ display: "block", marginBottom: 4, fontWeight: 600 }}>PO Number</label>
+          <input
+            value={poNumber}
+            onChange={e => setPoNumber(e.target.value)}
+            placeholder="e.g. 4500012345"
+            style={{ width: "100%", padding: 8, borderRadius: 4, border: "1px solid #cbd5e1", fontSize: 14 }}
+          />
+        </div>
+        <div style={{ marginBottom: 16 }}>
+          <label style={{ display: "block", marginBottom: 4, fontWeight: 600 }}>Error Description</label>
+          <textarea
+            value={error}
+            onChange={e => setError(e.target.value)}
+            placeholder="e.g. Goods receipt posting fails with error M7 022"
+            rows={3}
+            style={{ width: "100%", padding: 8, borderRadius: 4, border: "1px solid #cbd5e1", fontSize: 14 }}
+          />
+        </div>
+        <button
+          onClick={submit}
+          disabled={loading || !poNumber || !error}
+          style={{
+            background: loading ? "#94a3b8" : "#3b82f6",
+            color: "white",
+            border: "none",
+            padding: "10px 24px",
+            borderRadius: 4,
+            cursor: loading ? "not-allowed" : "pointer",
+            fontSize: 14,
+            fontWeight: 600,
+          }}
+        >
+          {loading ? "Investigating..." : "Run Triage"}
+        </button>
+      </div>
+
+      {report && (
+        <div style={{ background: "white", border: "1px solid #e2e8f0", borderRadius: 8, padding: 24 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+            <h2 style={{ margin: 0, color: "#1e293b" }}>{report.incident_id}</h2>
+            <span style={{
+              background: report.status === "ROOT_CAUSE_FOUND" ? "#dcfce7" : "#fef3c7",
+              color: report.status === "ROOT_CAUSE_FOUND" ? "#16a34a" : "#b45309",
+              padding: "4px 12px", borderRadius: 999, fontSize: 12, fontWeight: 700
+            }}>
+              {report.status}
+            </span>
+          </div>
+
+          <p style={{ fontSize: 16, color: "#374151", marginBottom: 20 }}>{report.summary}</p>
+
+          <h3 style={{ color: "#1e293b", marginBottom: 8 }}>Evidence</h3>
+          <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 20 }}>
+            <thead>
+              <tr style={{ background: "#f8fafc" }}>
+                <th style={{ textAlign: "left", padding: "8px 12px", fontSize: 12, color: "#64748b" }}>CHECK</th>
+                <th style={{ textAlign: "left", padding: "8px 12px", fontSize: 12, color: "#64748b" }}>FINDING</th>
+                <th style={{ textAlign: "left", padding: "8px 12px", fontSize: 12, color: "#64748b" }}>STATUS</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.evidence.map((e, i) => (
+                <tr key={i} style={{ borderTop: "1px solid #f1f5f9" }}>
+                  <td style={{ padding: "8px 12px", fontSize: 13, fontWeight: 600 }}>{e.check}</td>
+                  <td style={{ padding: "8px 12px", fontSize: 13, color: "#374151" }}>{e.finding}</td>
+                  <td style={{ padding: "8px 12px" }}>
+                    <span style={{
+                      color: statusColor[e.status],
+                      fontWeight: 700, fontSize: 12
+                    }}>{e.status}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <h3 style={{ color: "#1e293b", marginBottom: 8 }}>Root Cause</h3>
+          <p style={{ background: "#fef2f2", border: "1px solid #fecaca", padding: 12, borderRadius: 6, color: "#7f1d1d", fontSize: 14 }}>
+            {report.root_cause}
+          </p>
+
+          <h3 style={{ color: "#1e293b", marginBottom: 8 }}>Fix Steps</h3>
+          <ol style={{ paddingLeft: 20, marginBottom: 20 }}>
+            {report.fix_steps.map((step, i) => (
+              <li key={i} style={{ marginBottom: 6, fontSize: 14, color: "#374151" }}>{step}</li>
+            ))}
+          </ol>
+
+          {report.sap_notes.length > 0 && (
+            <>
+              <h3 style={{ color: "#1e293b", marginBottom: 8 }}>SAP Notes</h3>
+              <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
+                {report.sap_notes.map(note => (
+                  <span key={note} style={{ background: "#eff6ff", color: "#1d4ed8", padding: "4px 10px", borderRadius: 4, fontSize: 13, fontWeight: 600 }}>
+                    {note}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div style={{ color: "#94a3b8", fontSize: 12, borderTop: "1px solid #f1f5f9", paddingTop: 12 }}>
+            Confidence: {report.confidence} · Steps: {report.investigation_steps} · Time: {report.time_taken}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+frontend/approuter/xs-app.json
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{
+  "welcomeFile": "/index.html",
+  "authenticationMethod": "none",
+  "routes": [
+    {
+      "source": "^(.*)$",
+      "target": "$1",
+      "localDir": "."
+    }
+  ]
+}
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+frontend/approuter/manifest.yml
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+applications:
+- name: sap-triage-ui
+  memory: 128M
+  disk_quota: 256M
+  buildpacks:
+    - nodejs_buildpack
+  command: node node_modules/@sap/approuter/approuter.js
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+frontend/approuter/package.json
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{
+  "name": "sap-triage-ui",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node node_modules/@sap/approuter/approuter.js"
+  },
+  "dependencies": {
+    "@sap/approuter": "^16.7.3"
+  }
+}
+
+
+--------------------------------------------------------------------------------
+BUILD ORDER — TONIGHT
+--------------------------------------------------------------------------------
+
+PHASE 1 — Backend working locally (2-3 hours)
+  [ ] mkdir sap-triage-agent/backend
+  [ ] Create all 5 backend files (models.py, prompts.py, mcp_client.py, workflow.py, main.py)
+  [ ] pip install fastapi uvicorn anthropic pydantic
+  [ ] Set ANTHROPIC_API_KEY in your terminal:
+        export ANTHROPIC_API_KEY=sk-ant-your-key
+  [ ] Run: uvicorn main:app --reload
+  [ ] Test with curl:
+        curl -X POST http://localhost:8000/triage \
+          -H "Content-Type: application/json" \
+          -d '{"po_number":"4500012345","error_description":"GR posting fails M7 022","company_code":"1010","plant":"1010"}'
+  [ ] You should get back a full RCA report in the terminal
+
+
+PHASE 2 — Frontend working locally (1-2 hours)
+  [ ] mkdir sap-triage-agent/frontend
+  [ ] npm create vite@latest . -- --template react-ts
+  [ ] Replace src/App.tsx with the code above
+  [ ] npm run dev
+  [ ] Open http://localhost:5173
+  [ ] Submit a test incident — report should appear
+
+
+PHASE 3 — Deploy to BTP (1 hour)
+  [ ] cf login -a https://api.cf.eu12.hana.ondemand.com --sso
+
+  Deploy backend:
+  [ ] cd backend
+  [ ] cf push
+  [ ] cf set-env sap-triage-backend ANTHROPIC_API_KEY sk-ant-your-key
+  [ ] cf restage sap-triage-backend
+  [ ] cf app sap-triage-backend   (note the URL)
+
+  Deploy frontend:
+  [ ] cd frontend
+  [ ] npm run build
+  [ ] cp -r dist/* approuter/
+  [ ] cd approuter
+  [ ] npm install
+  [ ] Update API constant in App.tsx to the backend CF URL before building
+  [ ] cf push
+
+  [ ] Open sap-triage-ui.cfapps.eu12.hana.ondemand.com
+  [ ] Submit a real incident — DONE
+
+
+--------------------------------------------------------------------------------
+PHASE 2 — REAL SAP MCP (do this after mock version works)
+--------------------------------------------------------------------------------
+
+1. Get SAP Public Cloud MCP package:
+     npm install @sap/s4hana-cloud-mcp   (check SAP npm registry for exact name)
+
+2. Get OAuth2 service key from BTP cockpit:
+     BTP Cockpit → Instances → S/4HANA Cloud → Service Key → Download JSON
+
+3. Replace MockSAPMCPClient in mcp_client.py with real MCP session:
+     from mcp import ClientSession
+     async with ClientSession(transport) as session:
+         tools = await session.list_tools()
+         result = await session.call_tool("get_purchase_order", {"po_number": "4500012345"})
+
+4. Update manifest.yml with MCP service binding instead of hardcoded key
+
+
+--------------------------------------------------------------------------------
+ENVIRONMENT VARIABLES NEEDED
+--------------------------------------------------------------------------------
+
+Local development:
+  ANTHROPIC_API_KEY=sk-ant-...
+
+BTP deployment:
+  ANTHROPIC_API_KEY    → set via: cf set-env sap-triage-backend ANTHROPIC_API_KEY ...
+  SAP_MCP_SERVICE_KEY  → set via: cf set-env sap-triage-backend SAP_MCP_SERVICE_KEY ...
+  PORT=8080            → in manifest.yml
+
+
+--------------------------------------------------------------------------------
+COMMANDS CHEAT SHEET
+--------------------------------------------------------------------------------
+
+Run backend locally:
+  uvicorn main:app --reload --port 8000
+
+Run frontend locally:
+  npm run dev
+
+Test triage endpoint:
+  curl -X POST http://localhost:8000/triage \
+    -H "Content-Type: application/json" \
+    -d '{"po_number":"4500012345","error_description":"GR posting fails M7 022","company_code":"1010","plant":"1010"}'
+
+CF login:
+  cf login -a https://api.cf.eu12.hana.ondemand.com --sso
+
+CF deploy:
+  cf push
+
+CF set env var:
+  cf set-env <app-name> <KEY> <value>
+
+CF restart after env change:
+  cf restage <app-name>
+
+CF check logs:
+  cf logs sap-triage-backend --recent
+
+CF check app status:
+  cf app sap-triage-backend
+
+
+--------------------------------------------------------------------------------
+WHAT YOU WILL HAVE AT THE END
+--------------------------------------------------------------------------------
+
+  Live URL 1: sap-triage-backend.cfapps.eu12.hana.ondemand.com  (API)
+  Live URL 2: sap-triage-ui.cfapps.eu12.hana.ondemand.com       (UI)
+
+  Workflow:
+    1. Open the UI
+    2. Enter a PO number and error description
+    3. Click "Run Triage"
+    4. Agent autonomously calls SAP MCP tools (7-10 tool calls)
+    5. Returns structured RCA: root cause + fix steps + SAP notes
+    6. In under 30 seconds
+
+================================================================================
+END OF PLAN
+================================================================================
