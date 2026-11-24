@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .chunking import Chunker, create_chunker
 from .config import Settings
-from .db import Database, DocumentRecord
+from .db import Database, DocumentRecord, content_digest
 from .embeddings import Embedder, create_embedder
 from .llm import LLM, create_llm
 from .rerank import Reranker, create_reranker
@@ -56,12 +56,23 @@ class RagService:
         source: str | None = None,
         chunking: str | None = None,
     ) -> DocumentRecord:
-        """Chunk, embed, and store a document."""
+        """Chunk, embed, and store a document.
+
+        Ingestion is idempotent: a document with identical content, title, and
+        source is only stored once, so a retried upload returns the existing
+        record instead of creating a duplicate (and skips re-embedding).
+        """
+        digest = content_digest(content, title, source)
+        existing = self.db.get_document_by_hash(digest)
+        if existing is not None:
+            return existing
         chunks = self._chunker(chunking).chunk(content, source=source)
         if not chunks:
             raise ValueError("Document content is empty")
         embeddings = self.embedder.embed(chunks)
-        record = self.db.insert_document(content, title, source, chunks, embeddings)
+        record = self.db.insert_document(
+            content, title, source, chunks, embeddings, digest
+        )
         self.vector_store.invalidate()
         return record
 
