@@ -12,8 +12,7 @@ name: Release
 #   - a GitHub Release with generated notes
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch: # disabled automatic tag-based release for SAP mirror
 
 permissions:
   contents: read
